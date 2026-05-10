@@ -18,6 +18,9 @@ func Register(s *server.MCPServer, service *Service) {
 
 	s.AddTool(mcp.NewTool("list_notebooks",
 		mcp.WithDescription("Retrieve the complete notebook hierarchy from Joplin sync folder or API"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithIdempotentHintAnnotation(false),
 		mcp.WithString("folder_sync_path", mcp.Description("Optional explicit Joplin sync folder path")),
 		mcp.WithBoolean("make_default_path", mcp.Description("Persist folder_sync_path to the config file")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -29,6 +32,8 @@ func Register(s *server.MCPServer, service *Service) {
 
 	s.AddTool(mcp.NewTool("search_notes",
 		mcp.WithDescription("Search for notes in Joplin and return matching notebooks"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("query", mcp.Required(), mcp.Description("Search query")),
 		mcp.WithBoolean("use_sync_folder", mcp.Description("Require sync-folder search and do not fall back to the API")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -45,6 +50,8 @@ func Register(s *server.MCPServer, service *Service) {
 	s.AddTool(mcp.NewTool("read_notebook",
 		append([]mcp.ToolOption{
 			mcp.WithDescription("Read the contents of a specific notebook"),
+			mcp.WithReadOnlyHintAnnotation(true),
+			mcp.WithDestructiveHintAnnotation(false),
 			mcp.WithString("notebook_id", mcp.Required(), mcp.Description("Notebook ID")),
 		}, readOptions...)...,
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -58,6 +65,8 @@ func Register(s *server.MCPServer, service *Service) {
 	s.AddTool(mcp.NewTool("read_note",
 		append([]mcp.ToolOption{
 			mcp.WithDescription("Read the full content of a specific note"),
+			mcp.WithReadOnlyHintAnnotation(true),
+			mcp.WithDestructiveHintAnnotation(false),
 			mcp.WithString("note_id", mcp.Required(), mcp.Description("Note ID")),
 		}, readOptions...)...,
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -71,6 +80,8 @@ func Register(s *server.MCPServer, service *Service) {
 	s.AddTool(mcp.NewTool("read_multinote",
 		append([]mcp.ToolOption{
 			mcp.WithDescription("Read the full content of multiple notes at once"),
+			mcp.WithReadOnlyHintAnnotation(true),
+			mcp.WithDestructiveHintAnnotation(false),
 			mcp.WithArray("note_ids", mcp.Required(), mcp.Description("Note IDs"), mcp.WithStringItems()),
 		}, readOptions...)...,
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -163,6 +174,8 @@ func Register(s *server.MCPServer, service *Service) {
 
 	s.AddTool(mcp.NewTool("get_all_notes",
 		mcp.WithDescription("Get all notes with optional folder filtering, pagination, and sorting"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("folder_id", mcp.Description("Optional folder ID")),
 		mcp.WithNumber("page", mcp.Description("Page number")),
 		mcp.WithNumber("limit", mcp.Description("Page size")),
@@ -182,6 +195,8 @@ func Register(s *server.MCPServer, service *Service) {
 
 	s.AddTool(mcp.NewTool("get_folder",
 		mcp.WithDescription("Get detailed information about a specific folder"),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
 		mcp.WithString("folder_id", mcp.Required(), mcp.Description("Folder ID")),
 		mcp.WithBoolean("use_sync_folder", mcp.Description("Require sync-folder lookup")),
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
