@@ -535,20 +535,43 @@ func (s *Service) readNotebookSync(ctx context.Context, notebookID string) (stri
 }
 
 func (s *Service) readNoteSync(ctx context.Context, noteID string) (string, bool) {
-	if !s.refreshSync(ctx, "") {
+	_ = ctx
+	if !s.prepareSyncRoot("") {
 		return "", false
 	}
-	note, ok := s.index.Note(noteID)
+
+	// Fast path: try direct file read first (no walk, no lock held).
+	note, ok := s.index.NoteFromFile(noteID)
+	if !ok {
+		// Fall back to in-memory map.
+		note, ok = s.index.Note(noteID)
+	}
 	if !ok {
 		return "", false
 	}
+
+	// Kick async refresh in the background to keep the map warm.
+	s.index.RefreshAsync()
+
 	notebook := "Unknown notebook"
 	if note.ParentID != "" {
 		if folder, ok := s.index.Folder(note.ParentID); ok {
 			notebook = fmt.Sprintf("%q (notebook_id: %q)", folder.Title, folder.ID)
+		} else if folder, ok := s.index.FolderFromFile(note.ParentID); ok {
+			notebook = fmt.Sprintf("%q (notebook_id: %q)", folder.Title, folder.ID)
 		}
 	}
 	return formatNoteSync(note, notebook), true
+}
+
+func (s *Service) prepareSyncRoot(explicit string) bool {
+	cfg := s.config.Get()
+	root := firstNonEmpty(explicit, cfg.JoplinSyncFolderPath)
+	if strings.TrimSpace(root) == "" {
+		return false
+	}
+	s.index.SetRoot(root)
+	return true
 }
 
 func (s *Service) getAllNotesSync(ctx context.Context, args GetAllNotesArgs) (string, bool) {

@@ -39,11 +39,12 @@ type Item struct {
 
 // Index keeps an ephemeral in-memory cache keyed by item ID.
 type Index struct {
-	mu      sync.Mutex
-	root    string
-	items   map[string]Item
-	mtimes  map[string]time.Time
-	scanned bool
+	mu         sync.Mutex
+	root       string
+	items      map[string]Item
+	mtimes     map[string]time.Time
+	scanned    bool
+	refreshing bool
 }
 
 // NewIndex creates a sync folder index.
@@ -68,24 +69,60 @@ func (i *Index) SetRoot(root string) {
 	i.scanned = false
 }
 
-// Refresh scans new and modified item files.
-func (i *Index) Refresh(ctx context.Context) error {
+// Root returns the currently configured sync folder root.
+func (i *Index) Root() string {
 	i.mu.Lock()
 	defer i.mu.Unlock()
+	return i.root
+}
 
-	if strings.TrimSpace(i.root) == "" {
+// RefreshAsync starts a refresh in the background if one is not already running.
+func (i *Index) RefreshAsync() {
+	i.mu.Lock()
+	if i.refreshing {
+		i.mu.Unlock()
+		return
+	}
+	i.refreshing = true
+	i.mu.Unlock()
+
+	go func() {
+		defer func() {
+			i.mu.Lock()
+			i.refreshing = false
+			i.mu.Unlock()
+		}()
+		_ = i.Refresh(context.Background())
+	}()
+}
+
+// Refresh scans new and modified item files.
+// The mutex is released during the directory walk so that concurrent reads
+// (Note, NoteFromFile, etc.) are not blocked.
+func (i *Index) Refresh(ctx context.Context) error {
+	i.mu.Lock()
+	root := i.root
+	prevMtimes := make(map[string]time.Time, len(i.mtimes))
+	for k, v := range i.mtimes {
+		prevMtimes[k] = v
+	}
+	i.mu.Unlock()
+
+	if strings.TrimSpace(root) == "" {
 		return errors.New("sync folder path is missing")
 	}
-	info, err := os.Stat(i.root)
+	info, err := os.Stat(root)
 	if err != nil {
 		return fmt.Errorf("stat sync folder: %w", err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("sync folder path is not a directory: %s", i.root)
+		return fmt.Errorf("sync folder path is not a directory: %s", root)
 	}
 
 	seen := map[string]bool{}
-	err = filepath.WalkDir(i.root, func(path string, entry os.DirEntry, walkErr error) error {
+	newItems := map[string]Item{}
+	newMtimes := map[string]time.Time{}
+	err = filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -104,25 +141,36 @@ func (i *Index) Refresh(ctx context.Context) error {
 			return nil
 		}
 		seen[path] = true
-		info, err := entry.Info()
+		fi, err := entry.Info()
 		if err != nil {
 			return err
 		}
-		if previous, ok := i.mtimes[path]; ok && previous.Equal(info.ModTime()) {
+		if previous, ok := prevMtimes[path]; ok && previous.Equal(fi.ModTime()) {
 			return nil
 		}
 		item, err := parseFile(path)
 		if err != nil {
 			return nil
 		}
-		item.ModTime = info.ModTime()
-		i.items[item.ID] = item
-		i.mtimes[path] = info.ModTime()
+		item.ModTime = fi.ModTime()
+		newItems[item.ID] = item
+		newMtimes[path] = fi.ModTime()
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+
+	// Merge: lock only for the brief merge step.
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for id, item := range newItems {
+		i.items[id] = item
+	}
+	for path, t := range newMtimes {
+		i.mtimes[path] = t
+	}
+	// Remove deleted files.
 	for path := range i.mtimes {
 		if !seen[path] {
 			delete(i.mtimes, path)
@@ -170,6 +218,52 @@ func (i *Index) Folder(id string) (Item, bool) {
 	defer i.mu.Unlock()
 	item, ok := i.items[id]
 	return item, ok && item.Type == typeFolder
+}
+
+// NoteFromFile parses a note directly from <root>/<id>.md without requiring a full map refresh.
+func (i *Index) NoteFromFile(id string) (Item, bool) {
+	path, ok := i.itemPath(id)
+	if !ok {
+		return Item{}, false
+	}
+	item, err := parseFile(path)
+	if err != nil || item.Type != typeNote {
+		return Item{}, false
+	}
+	if info, statErr := os.Stat(path); statErr == nil {
+		item.ModTime = info.ModTime()
+	}
+	return item, true
+}
+
+// FolderFromFile parses a folder directly from <root>/<id>.md without requiring a full map refresh.
+func (i *Index) FolderFromFile(id string) (Item, bool) {
+	path, ok := i.itemPath(id)
+	if !ok {
+		return Item{}, false
+	}
+	item, err := parseFile(path)
+	if err != nil || item.Type != typeFolder {
+		return Item{}, false
+	}
+	if info, statErr := os.Stat(path); statErr == nil {
+		item.ModTime = info.ModTime()
+	}
+	return item, true
+}
+
+func (i *Index) itemPath(id string) (string, bool) {
+	i.mu.Lock()
+	root := i.root
+	i.mu.Unlock()
+	if strings.TrimSpace(root) == "" || strings.TrimSpace(id) == "" {
+		return "", false
+	}
+	path := filepath.Join(root, id+".md")
+	if _, err := os.Stat(path); err != nil {
+		return "", false
+	}
+	return path, true
 }
 
 func (i *Index) itemsByTypeLocked(itemType string) []Item {
