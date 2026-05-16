@@ -167,43 +167,6 @@ func formatNoteSync(note syncfolder.Item, notebook string) string {
 	return formatNote(syncToAPI(note), notebook)
 }
 
-func formatAllNotes(notes []joplinapi.Item, hasMore bool, args GetAllNotesArgs) string {
-	if len(notes) == 0 {
-		if args.FolderID != "" {
-			return fmt.Sprintf("No notes found in folder %s\n\nSuggestions:\n- Create a new note: create_note title=\"my note\"\n- Search for notes: search_notes query=\"search term\"\n- List all folders: list_notebooks", args.FolderID)
-		}
-		return "No notes found\n\nSuggestions:\n- Create a new note: create_note title=\"my note\"\n- Search for notes: search_notes query=\"search term\"\n- List all folders: list_notebooks"
-	}
-	lines := []string{}
-	if args.FolderID != "" {
-		lines = append(lines, fmt.Sprintf("Notes in folder %s (%d)", args.FolderID, len(notes)))
-	} else {
-		lines = append(lines, fmt.Sprintf("All Notes (%d)", len(notes)))
-	}
-	for index, note := range notes {
-		entry := []string{
-			fmt.Sprintf("%d. %q", index+1, note.Title),
-			"   ID: " + note.ID,
-		}
-		if args.FolderID == "" && note.ParentID != "" {
-			entry = append(entry, "   Folder: "+note.ParentID)
-		}
-		if note.IsTodo != 0 {
-			status := "Not completed"
-			if note.TodoCompleted != 0 {
-				status = "Completed"
-			}
-			entry = append(entry, "   Todo: "+status)
-		}
-		entry = append(entry, "   Updated: "+formatTime(note.UpdatedTime))
-		lines = append(lines, strings.Join(entry, "\n"))
-	}
-	if hasMore {
-		lines = append(lines, "", "Pagination: More notes are available; increase page.")
-	}
-	return strings.Join(lines, "\n\n")
-}
-
 func formatTime(ms int64) string {
 	if ms <= 0 {
 		return "Unknown"

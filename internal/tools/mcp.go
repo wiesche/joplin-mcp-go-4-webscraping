@@ -64,10 +64,10 @@ func Register(s *server.MCPServer, service *Service) {
 
 	s.AddTool(mcp.NewTool("read_note",
 		append([]mcp.ToolOption{
-			mcp.WithDescription("Read the full content of a specific note"),
+			mcp.WithDescription("Read the full content of one or more notes. Pass a single note ID or comma-separated IDs (e.g. 'id1,id2,id3') to read multiple notes at once."),
 			mcp.WithReadOnlyHintAnnotation(true),
 			mcp.WithDestructiveHintAnnotation(false),
-			mcp.WithString("note_id", mcp.Required(), mcp.Description("Note ID")),
+			mcp.WithString("note_id", mcp.Required(), mcp.Description("Note ID or comma-separated note IDs")),
 		}, readOptions...)...,
 	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		id, err := request.RequireString("note_id")
@@ -75,21 +75,6 @@ func Register(s *server.MCPServer, service *Service) {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return text(service.ReadNote(ctx, id, readArgs(request))), nil
-	})
-
-	s.AddTool(mcp.NewTool("read_multinote",
-		append([]mcp.ToolOption{
-			mcp.WithDescription("Read the full content of multiple notes at once"),
-			mcp.WithReadOnlyHintAnnotation(true),
-			mcp.WithDestructiveHintAnnotation(false),
-			mcp.WithArray("note_ids", mcp.Required(), mcp.Description("Note IDs"), mcp.WithStringItems()),
-		}, readOptions...)...,
-	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		ids, err := request.RequireStringSlice("note_ids")
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		return text(service.ReadMultiNote(ctx, ids, readArgs(request))), nil
 	})
 
 	s.AddTool(mcp.NewTool("create_note",
@@ -106,6 +91,28 @@ func Register(s *server.MCPServer, service *Service) {
 		}
 		_, hasIsTodo := request.GetArguments()["is_todo"]
 		return text(service.CreateNote(ctx, title, request.GetString("body", ""), request.GetString("parent_id", ""), request.GetBool("is_todo", false), hasIsTodo, int64(request.GetFloat("todo_due", 0)))), nil
+	})
+
+	s.AddTool(mcp.NewTool("edit_note",
+		mcp.WithDescription("Edit an existing note by replacing matched text. Finds old_string in the note body and replaces it with new_string. By default replaces only the first occurrence; set replace_all to replace every occurrence."),
+		mcp.WithString("note_id", mcp.Required(), mcp.Description("Note ID")),
+		mcp.WithString("old_string", mcp.Required(), mcp.Description("Text to find in the note body")),
+		mcp.WithString("new_string", mcp.Required(), mcp.Description("Replacement text")),
+		mcp.WithBoolean("replace_all", mcp.Description("Replace all occurrences instead of just the first")),
+	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id, err := request.RequireString("note_id")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		oldStr, err := request.RequireString("old_string")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		newStr, err := request.RequireString("new_string")
+		if err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		return text(service.EditNote(ctx, id, oldStr, newStr, request.GetBool("replace_all", false))), nil
 	})
 
 	s.AddTool(mcp.NewTool("update_note",
@@ -170,27 +177,6 @@ func Register(s *server.MCPServer, service *Service) {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
 		return text(service.DeleteFolder(ctx, id)), nil
-	})
-
-	s.AddTool(mcp.NewTool("get_all_notes",
-		mcp.WithDescription("Get all notes with optional folder filtering, pagination, and sorting"),
-		mcp.WithReadOnlyHintAnnotation(true),
-		mcp.WithDestructiveHintAnnotation(false),
-		mcp.WithString("folder_id", mcp.Description("Optional folder ID")),
-		mcp.WithNumber("page", mcp.Description("Page number")),
-		mcp.WithNumber("limit", mcp.Description("Page size")),
-		mcp.WithString("order_by", mcp.Description("Sort field")),
-		mcp.WithString("order_dir", mcp.Description("ASC or DESC")),
-		mcp.WithBoolean("use_sync_folder", mcp.Description("Require sync-folder listing")),
-	), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return text(service.GetAllNotes(ctx, GetAllNotesArgs{
-			FolderID:      request.GetString("folder_id", ""),
-			Page:          int(request.GetFloat("page", 0)),
-			Limit:         int(request.GetFloat("limit", 0)),
-			OrderBy:       request.GetString("order_by", ""),
-			OrderDir:      request.GetString("order_dir", ""),
-			UseSyncFolder: request.GetBool("use_sync_folder", false),
-		})), nil
 	})
 
 	s.AddTool(mcp.NewTool("get_folder",

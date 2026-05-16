@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
@@ -50,16 +49,6 @@ type ReadArgs struct {
 // SearchArgs contains search_notes parameters.
 type SearchArgs struct {
 	Query         string
-	UseSyncFolder bool
-}
-
-// GetAllNotesArgs contains get_all_notes parameters.
-type GetAllNotesArgs struct {
-	FolderID      string
-	Page          int
-	Limit         int
-	OrderBy       string
-	OrderDir      string
 	UseSyncFolder bool
 }
 
@@ -147,13 +136,40 @@ func (s *Service) ReadNotebook(ctx context.Context, notebookID string, args Read
 	return formatNotebook(folder, page.Items)
 }
 
-// ReadNote reads a note by ID.
+// ReadNote reads one or more notes by ID. The noteID parameter accepts a
+// single ID or comma-separated IDs (e.g. "id1,id2,id3").
 func (s *Service) ReadNote(ctx context.Context, noteID string, args ReadArgs) string {
-	if err := validateID(noteID, "note ID"); err != nil {
-		return err.Error()
-	}
 	if err := s.persistAppPath(args); err != nil {
 		return hints.WrapRuntimeError("save Joplin app path", err, s.config.Path())
+	}
+
+	ids := splitIDs(noteID)
+	if len(ids) == 0 {
+		return "Error: note_id must not be empty"
+	}
+	if len(ids) == 1 {
+		return s.readSingleNote(ctx, ids[0], args)
+	}
+
+	// Multi-note path.
+	lines := []string{fmt.Sprintf("# Reading %d notes\n", len(ids))}
+	success := 0
+	for index, id := range ids {
+		lines = append(lines, fmt.Sprintf("## Note %d of %d (ID: %s)\n", index+1, len(ids), id))
+		text := s.readSingleNote(ctx, id, args)
+		if strings.HasPrefix(text, "# Note:") {
+			success++
+		}
+		lines = append(lines, text, "")
+	}
+	lines = append(lines, "# Summary", fmt.Sprintf("Total notes requested: %d", len(ids)), fmt.Sprintf("Successfully retrieved: %d", success))
+	return strings.Join(lines, "\n")
+}
+
+// readSingleNote reads a single note by ID.
+func (s *Service) readSingleNote(ctx context.Context, noteID string, args ReadArgs) string {
+	if err := validateID(noteID, "note ID"); err != nil {
+		return err.Error()
 	}
 	if args.UseSyncFolder {
 		if text, ok := s.readNoteSync(ctx, noteID); ok {
@@ -174,25 +190,6 @@ func (s *Service) ReadNote(ctx context.Context, noteID string, args ReadArgs) st
 	}
 	notebook := s.apiFolderTitle(ctx, client, note.ParentID)
 	return formatNote(note, notebook)
-}
-
-// ReadMultiNote reads multiple notes.
-func (s *Service) ReadMultiNote(ctx context.Context, noteIDs []string, args ReadArgs) string {
-	if len(noteIDs) == 0 {
-		return `Please provide an array of note IDs. Example: read_multinote note_ids=["id1", "id2", "id3"]`
-	}
-	lines := []string{fmt.Sprintf("# Reading %d notes\n", len(noteIDs))}
-	success := 0
-	for index, id := range noteIDs {
-		lines = append(lines, fmt.Sprintf("## Note %d of %d (ID: %s)\n", index+1, len(noteIDs), id))
-		text := s.ReadNote(ctx, id, args)
-		if strings.HasPrefix(text, "# Note:") {
-			success++
-		}
-		lines = append(lines, text, "")
-	}
-	lines = append(lines, "# Summary", fmt.Sprintf("Total notes requested: %d", len(noteIDs)), fmt.Sprintf("Successfully retrieved: %d", success))
-	return strings.Join(lines, "\n")
 }
 
 // CreateNote creates a note through the API.
@@ -229,6 +226,80 @@ func (s *Service) CreateNote(ctx context.Context, title string, body string, par
 		return hints.WrapRuntimeError("create note", err, s.config.Path())
 	}
 	return fmt.Sprintf("Successfully created note %q\nNote ID: %s\nNotebook ID: %s\nCreated: %s", created.Title, created.ID, created.ParentID, formatTime(created.CreatedTime))
+}
+
+// EditNote performs a differential text replacement on an existing note.
+// It reads the current body, matches old_string, replaces with new_string,
+// and writes the modified body back via the API.
+func (s *Service) EditNote(ctx context.Context, noteID string, oldString string, newString string, replaceAll bool) string {
+	if err := validateID(noteID, "note ID"); err != nil {
+		return "Error: " + err.Error()
+	}
+	if oldString == newString {
+		return "Error: old_string and new_string are identical; no change needed."
+	}
+
+	// Read current note body.
+	var body string
+	if note, ok := s.readNoteBodySync(ctx, noteID); ok {
+		body = note
+	} else {
+		client, err := s.apiClient(ctx, ReadArgs{})
+		if err != nil {
+			return hints.WrapRuntimeError("edit note (read)", err, s.config.Path())
+		}
+		var note joplinapi.Item
+		if err := client.Get(ctx, "/notes/"+noteID, url.Values{"fields": []string{"id,body"}}, &note); err != nil {
+			return hints.WrapRuntimeError("edit note (read)", err, s.config.Path())
+		}
+		body = note.Body
+	}
+
+	// Perform replacement.
+	count := strings.Count(body, oldString)
+	if count == 0 {
+		return fmt.Sprintf("Error: old_string not found in note %s", noteID)
+	}
+	if !replaceAll && count > 1 {
+		return fmt.Sprintf("Error: old_string found %d times in note %s. Set replace_all to true if you want to replace all occurrences, or provide a more specific old_string that matches uniquely.", count, noteID)
+	}
+
+	newBody := strings.Replace(body, oldString, newString, 1)
+	if replaceAll {
+		newBody = strings.ReplaceAll(body, oldString, newString)
+	}
+
+	// Write modified body back.
+	client, err := s.apiClient(ctx, ReadArgs{})
+	if err != nil {
+		return hints.WrapRuntimeError("edit note (write)", err, s.config.Path())
+	}
+	var updated joplinapi.Item
+	if err := client.Put(ctx, "/notes/"+noteID, map[string]interface{}{"body": newBody}, &updated); err != nil {
+		return hints.WrapRuntimeError("edit note (write)", err, s.config.Path())
+	}
+
+	replaced := count
+	if !replaceAll {
+		replaced = 1
+	}
+	return fmt.Sprintf("Successfully edited note %q\nNote ID: %s\nReplaced %d occurrence(s)\nLast updated: %s", updated.Title, updated.ID, replaced, formatTime(updated.UpdatedTime))
+}
+
+// readNoteBodySync returns the note body from the sync folder fast-path.
+func (s *Service) readNoteBodySync(ctx context.Context, noteID string) (string, bool) {
+	_ = ctx
+	if !s.prepareSyncRoot("") {
+		return "", false
+	}
+	note, ok := s.index.NoteFromFile(noteID)
+	if !ok {
+		note, ok = s.index.Note(noteID)
+	}
+	if !ok {
+		return "", false
+	}
+	return note.Body, true
 }
 
 // UpdateNote updates a note through the API.
@@ -320,45 +391,6 @@ func (s *Service) DeleteFolder(ctx context.Context, folderID string) string {
 		return hints.WrapRuntimeError("delete folder", err, s.config.Path())
 	}
 	return fmt.Sprintf("Successfully moved folder %s to trash", folderID)
-}
-
-// GetAllNotes gets notes from sync folder first, with API fallback.
-func (s *Service) GetAllNotes(ctx context.Context, args GetAllNotesArgs) string {
-	if args.UseSyncFolder {
-		if text, ok := s.getAllNotesSync(ctx, args); ok {
-			return text
-		}
-		return hints.MissingPrerequisite("sync folder note listing requested but unavailable", s.config.Path())
-	}
-	if text, ok := s.getAllNotesSync(ctx, args); ok {
-		return text
-	}
-	client, err := s.apiClient(ctx, ReadArgs{})
-	if err != nil {
-		return hints.WrapRuntimeError("get all notes", err, s.config.Path())
-	}
-	query := url.Values{}
-	query.Set("fields", "id,title,parent_id,is_todo,todo_completed,todo_due,created_time,updated_time,user_created_time,user_updated_time")
-	if args.Page > 0 {
-		query.Set("page", fmt.Sprint(args.Page))
-	}
-	if args.Limit > 0 {
-		query.Set("limit", fmt.Sprint(args.Limit))
-	}
-	if args.OrderBy != "" {
-		query.Set("order_by", args.OrderBy)
-	}
-	if args.OrderDir != "" {
-		query.Set("order_dir", strings.ToUpper(args.OrderDir))
-	}
-	if args.FolderID != "" {
-		query.Set("parent_id", args.FolderID)
-	}
-	var page joplinapi.Page
-	if err := client.Get(ctx, "/notes", query, &page); err != nil {
-		return hints.WrapRuntimeError("get all notes", err, s.config.Path())
-	}
-	return formatAllNotes(page.Items, page.HasMore, args)
 }
 
 // GetFolder gets folder details from sync folder first, with API fallback.
@@ -574,27 +606,6 @@ func (s *Service) prepareSyncRoot(explicit string) bool {
 	return true
 }
 
-func (s *Service) getAllNotesSync(ctx context.Context, args GetAllNotesArgs) (string, bool) {
-	if !s.refreshSync(ctx, "") {
-		return "", false
-	}
-	notes := s.index.Notes()
-	filtered := []syncfolder.Item{}
-	for _, note := range notes {
-		if args.FolderID == "" || note.ParentID == args.FolderID {
-			filtered = append(filtered, note)
-		}
-	}
-	sort.Slice(filtered, func(a int, b int) bool {
-		return filtered[a].UpdatedTime > filtered[b].UpdatedTime
-	})
-	apiItems := make([]joplinapi.Item, 0, len(filtered))
-	for _, note := range filtered {
-		apiItems = append(apiItems, syncToAPI(note))
-	}
-	return formatAllNotes(apiItems, false, args), true
-}
-
 func (s *Service) getFolderSync(ctx context.Context, folderID string) (string, bool) {
 	if !s.refreshSync(ctx, "") {
 		return "", false
@@ -650,6 +661,19 @@ func validateID(id string, name string) error {
 		return fmt.Errorf(`%s must be a 32-character hexadecimal string. Use search_notes or list_notebooks to find IDs`, name)
 	}
 	return nil
+}
+
+// splitIDs splits a comma-separated ID string into trimmed individual IDs.
+func splitIDs(raw string) []string {
+	parts := strings.Split(raw, ",")
+	ids := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			ids = append(ids, p)
+		}
+	}
+	return ids
 }
 
 func validateTitle(title string) error {
